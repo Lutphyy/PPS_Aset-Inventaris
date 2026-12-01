@@ -33,6 +33,7 @@ function Login({ onLogin }) {
   const [ocrExtractedName, setOcrExtractedName] = useState('')
   const [ocrExtractedAddress, setOcrExtractedAddress] = useState('')
   const [ocrProgress, setOcrProgress] = useState(0)
+  const [ocrMismatchFields, setOcrMismatchFields] = useState([]) // Track which fields don't match
   const fileInputRef = useRef(null)
 
   // Validate KTP number (must be exactly 16 digits)
@@ -61,6 +62,7 @@ function Login({ onLogin }) {
     setOcrExtractedNumber('')
     setOcrExtractedName('')
     setOcrExtractedAddress('')
+    setOcrMismatchFields([])
 
     try {
       const result = await Tesseract.recognize(
@@ -77,6 +79,16 @@ function Login({ onLogin }) {
 
       const text = result.data.text
       console.log('OCR Result:', text)
+
+      // ========== VALIDATE IF IMAGE IS ACTUALLY A KTP ==========
+      const ktpKeywords = ['NIK', 'PROVINSI', 'KABUPATEN', 'KOTA', 'Nama', 'Tempat', 'Lahir', 'Jenis Kelamin', 'Alamat', 'RT', 'RW', 'KARTU TANDA PENDUDUK', 'KTP', 'REPUBLIK INDONESIA']
+      const foundKeywords = ktpKeywords.filter(kw => text.toUpperCase().includes(kw.toUpperCase()))
+      
+      // Must have at least 3 KTP keywords to be considered valid KTP
+      if (foundKeywords.length < 3) {
+        setOcrStatus('error')
+        return
+      }
 
       // ========== EXTRACT NIK (16 digits) ==========
       const nikPatterns = text.match(/\b\d{16}\b/g)
@@ -125,104 +137,180 @@ function Login({ onLogin }) {
         }
       }
 
-      // ========== EXTRACT ALAMAT (after "Alamat" keyword, include RT/RW/Kel/Kec/etc) ==========
-      let foundAddress = ''
-      let addressLines = []
-      let capturing = false
+      // ========== EXTRACT ALAMAT - Format: RT/RW, Kel/Desa, Kecamatan, Kabupaten ==========
+      let rtRw = ''
+      let kelDesa = ''
+      let kecamatan = ''
+      let kabupaten = ''
+      let addressRaw = [] // Collect all address lines first
       
+      // Extract address components - capture ALL lines after "Alamat"
+      let capturing = false
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
         
         // Start capturing when we find "Alamat"
         if (/^Alamat\s*[:;]?\s*/i.test(line) && !capturing) {
           capturing = true
-          // Extract address on same line if any
+          // Check if address starts on same line
           const addressMatch = line.match(/^Alamat\s*[:;]?\s*(.+)/i)
           if (addressMatch && addressMatch[1]) {
-            const addr = addressMatch[1].trim()
-            // Skip if it's just a label or empty
-            if (addr && addr.length > 2) {
-              addressLines.push(addr)
-            }
+            addressRaw.push(addressMatch[1].trim())
           }
           continue
         }
         
-        // Keep capturing address lines until we hit another field
         if (capturing) {
-          // Stop if we hit known KTP fields (not RT/RW/KEL/DESA)
+          // Stop if we hit known KTP fields
           if (/^(Jenis Kelamin|Agama|Status Perkawinan|Pekerjaan|Kewarganegaraan|Berlaku Hingga)/i.test(line)) {
             break
           }
           
-          // Include RT, RW, Kel/Desa, Kecamatan lines
+          // Collect all address lines
           if (line.length > 0) {
-            addressLines.push(line)
+            addressRaw.push(line)
           }
           
-          // Stop after we have enough lines (usually max 4-5 lines for address)
-          if (addressLines.length >= 5) {
-            break
+          // Stop after processing enough lines
+          if (addressRaw.length >= 6) break
+        }
+      }
+      
+      // Now extract components from collected address lines
+      const fullAddressText = addressRaw.join(' ')
+      
+      console.log('Address Raw Lines:', addressRaw)
+      console.log('Full Address Text:', fullAddressText)
+      
+      // Extract RT/RW - more flexible patterns
+      const rtRwPatterns = [
+        /RT[\/\s\.:]*(\d{3})[\/\s]*RW[\/\s\.:]*(\d{3})/i,  // RT 001/RW 002 or RT.001 RW.002
+        /RT[\/\s\.:]*(\d{3})[\/]+(\d{3})/i,                 // RT 001/002
+        /(\d{3})[\/\s]+(\d{3})/,                            // 001/002 or 001 002
+      ]
+      
+      for (const pattern of rtRwPatterns) {
+        const match = fullAddressText.match(pattern)
+        if (match && match[1] && match[2]) {
+          rtRw = `RT ${match[1]}/RW ${match[2]}`
+          break
+        }
+      }
+      
+      // Extract Kelurahan/Desa - check each line individually for better accuracy
+      for (const line of addressRaw) {
+        if (!kelDesa) {
+          // Try multiple patterns - ADD pattern for "Kel/Desa : XXX"
+          let match = line.match(/Kel\/Desa\s*:\s*([A-Z\s]+)/i)  // Match "Kel/Desa : PIABUNG"
+          if (!match) match = line.match(/(?:KEL\.?\s+|KELURAHAN\s+)([A-Z\s]+?)(?:\s+KEC|$)/i)
+          if (!match) match = line.match(/(?:DESA\s+)([A-Z\s]+?)(?:\s+KEC|$)/i)
+          if (!match) match = line.match(/(?:KEL\.?|KELURAHAN|DESA)\s+([A-Z][A-Z\s]+)/i)
+          
+          if (match && match[1]) {
+            kelDesa = match[1].trim()
+            // Remove trailing keywords
+            kelDesa = kelDesa.replace(/\s+(KEC|KECAMATAN|KAB|KABUPATEN|KOTA).*/i, '').trim()
+            console.log('Found Kel/Desa:', kelDesa)
           }
         }
       }
       
-      // Combine address lines into one string
-      if (addressLines.length > 0) {
-        foundAddress = addressLines.join(' ').trim()
-        // Clean up extra spaces
-        foundAddress = foundAddress.replace(/\s+/g, ' ')
+      // Extract Kecamatan - check each line individually
+      for (const line of addressRaw) {
+        if (!kecamatan) {
+          // Try multiple patterns - ADD pattern for "Kecamatan : XXX"
+          let match = line.match(/Kecamatan\s*:\s*([A-Z\s]+)/i)  // Match "Kecamatan : PALMATAK"
+          if (!match) match = line.match(/(?:KEC\.?\s+|KECAMATAN\s+)([A-Z\s]+?)(?:\s+KAB|\s+KOTA|$)/i)
+          if (!match) match = line.match(/(?:KEC\.?|KECAMATAN)\s+([A-Z][A-Z\s]+)/i)
+          
+          if (match && match[1]) {
+            kecamatan = match[1].trim()
+            // Remove trailing keywords
+            kecamatan = kecamatan.replace(/\s+(KAB|KABUPATEN|KOTA).*/i, '').trim()
+            console.log('Found Kecamatan:', kecamatan)
+          }
+        }
+      }
+      
+      // Extract Kabupaten/Kota - look in full text AND each line
+      for (const line of lines) {
+        if (!kabupaten) {
+          let match = line.match(/(?:KOTA)\s+([A-Z][A-Z\s]+)/i)
+          if (!match) match = line.match(/(?:KABUPATEN|KAB\.?)\s+([A-Z][A-Z\s]+)/i)
+          
+          if (match && match[1]) {
+            kabupaten = match[1].trim()
+            // Clean up extra text
+            kabupaten = kabupaten.split(/\s+(PROVINSI|PROV)/i)[0].trim()
+            console.log('Found Kabupaten:', kabupaten)
+          }
+        }
+      }
+      
+      console.log('Extracted Components:', { rtRw, kelDesa, kecamatan, kabupaten })
+      
+      // Combine address components with comma separator
+      const addressParts = [rtRw, kelDesa, kecamatan, kabupaten].filter(part => part && part.length > 0)
+      const foundAddress = addressParts.length > 0 ? addressParts.join(', ') : ''
+
+      // ========== CHECK FOR MISMATCH WITH EXISTING INPUT ==========
+      const mismatchFields = []
+      
+      if (foundNIK && regIdentityNumber && foundNIK !== regIdentityNumber) {
+        mismatchFields.push('NIK')
+      }
+      
+      if (foundName && regName && foundName.toUpperCase() !== regName.toUpperCase()) {
+        mismatchFields.push('Nama')
+      }
+      
+      if (foundAddress && regAddress && foundAddress.toUpperCase() !== regAddress.toUpperCase()) {
+        mismatchFields.push('Alamat')
       }
 
-      // ========== AUTO-FILL FORM FIELDS ==========
+      // ========== SET EXTRACTED DATA ==========
       let hasData = false
 
       if (foundNIK) {
         setOcrExtractedNumber(foundNIK)
         hasData = true
-        
-        // Auto-fill NIK if not yet entered
-        if (!regIdentityNumber) {
-          setRegIdentityNumber(foundNIK)
-          setKtpValid(true)
-          setKtpTouched(true)
-        }
       }
 
       if (foundName) {
         setOcrExtractedName(foundName)
         hasData = true
-        
-        // Auto-fill name if not yet entered
-        if (!regName) {
-          setRegName(foundName)
-        }
       }
 
       if (foundAddress) {
         setOcrExtractedAddress(foundAddress)
         hasData = true
-        
-        // Auto-fill address if not yet entered
-        if (!regAddress) {
-          setRegAddress(foundAddress)
-        }
+      }
+
+      // ========== AUTO-FILL ONLY IF FIELDS ARE EMPTY ==========
+      if (foundNIK && !regIdentityNumber) {
+        setRegIdentityNumber(foundNIK)
+        setKtpValid(true)
+        setKtpTouched(true)
+      }
+
+      if (foundName && !regName) {
+        setRegName(foundName)
+      }
+
+      if (foundAddress && !regAddress) {
+        setRegAddress(foundAddress)
       }
 
       // ========== SET STATUS ==========
-      if (hasData) {
+      if (mismatchFields.length > 0) {
+        setOcrStatus('mismatch')
+        setOcrMismatchFields(mismatchFields)
+      } else if (hasData) {
         setOcrStatus('success')
       } else {
-        // Check if the image looks like a KTP by looking for keywords
-        const ktpKeywords = ['NIK', 'PROVINSI', 'KABUPATEN', 'KOTA', 'Nama', 'Tempat', 'Lahir', 'Jenis Kelamin', 'Alamat', 'RT', 'RW', 'KARTU TANDA PENDUDUK', 'KTP']
-        const hasKTPKeywords = ktpKeywords.some(kw => text.toUpperCase().includes(kw.toUpperCase()))
-        
-        if (hasKTPKeywords) {
-          setOcrStatus('success')
-          setOcrExtractedNumber('Terdeteksi sebagai KTP (data tidak terbaca jelas)')
-        } else {
-          setOcrStatus('error')
-        }
+        // Data not clear but it's a valid KTP
+        setOcrStatus('success')
+        setOcrExtractedNumber('Terdeteksi sebagai KTP (data tidak terbaca jelas)')
       }
     } catch (err) {
       console.error('OCR Error:', err)
@@ -343,6 +431,7 @@ function Login({ onLogin }) {
     setOcrExtractedName('')
     setOcrExtractedAddress('')
     setOcrProgress(0)
+    setOcrMismatchFields([])
   }
 
   // KTP input border/indicator style
@@ -537,7 +626,7 @@ function Login({ onLogin }) {
                             transition: 'all 0.3s',
                           }}>
                             {ktpTouched && regIdentityNumber.length > 0 ? (
-                              ktpValid ? '✓ NIK valid (16 digit)' : `✗ ${regIdentityNumber.length}/16 digit`
+                              ktpValid ? '(16/16)' : `✗ ${regIdentityNumber.length}/16`
                             ) : (
                               'Harus tepat 16 digit'
                             )}
@@ -682,16 +771,16 @@ function Login({ onLogin }) {
                           <div>
                             {ocrStatus === 'success' && (
                               <>
-                                <strong>KTP Terverifikasi - Data Terdeteksi:</strong>
+                                <strong>✓ KTP Terverifikasi - Data Terdeteksi:</strong>
                                 <div style={{ marginTop: '6px', fontSize: '11px', opacity: 0.9, lineHeight: 1.6 }}>
                                   {ocrExtractedNumber && !ocrExtractedNumber.includes('Terdeteksi') && (
-                                    <div>✓ <strong>NIK:</strong> {ocrExtractedNumber}</div>
+                                    <div>• <strong>NIK:</strong> {ocrExtractedNumber}</div>
                                   )}
                                   {ocrExtractedName && (
-                                    <div>✓ <strong>Nama:</strong> {ocrExtractedName}</div>
+                                    <div>• <strong>Nama:</strong> {ocrExtractedName}</div>
                                   )}
                                   {ocrExtractedAddress && (
-                                    <div>✓ <strong>Alamat:</strong> {ocrExtractedAddress}</div>
+                                    <div>• <strong>Alamat:</strong> {ocrExtractedAddress}</div>
                                   )}
                                   {ocrExtractedNumber.includes('Terdeteksi') && (
                                     <div style={{ marginTop: '2px' }}>
@@ -703,16 +792,38 @@ function Login({ onLogin }) {
                             )}
                             {ocrStatus === 'mismatch' && (
                               <>
-                                <strong>NIK Tidak Cocok</strong>
-                                <div style={{ marginTop: '2px', opacity: 0.8 }}>
-                                  NIK di foto: {ocrExtractedNumber}<br />
-                                  NIK yang diinput: {regIdentityNumber || '(belum diisi)'}
+                                <strong>⚠️ Data Tidak Sesuai dengan KTP!</strong>
+                                <div style={{ marginTop: '6px', fontSize: '11px', opacity: 0.9, lineHeight: 1.6 }}>
+                                  <div style={{ marginBottom: '4px' }}>Field yang tidak cocok:</div>
+                                  {ocrMismatchFields.map(field => (
+                                    <div key={field} style={{ marginLeft: '8px' }}>
+                                      ✗ <strong>{field}</strong>
+                                      {field === 'NIK' && (
+                                        <div style={{ marginLeft: '12px', fontSize: '10px', opacity: 0.8 }}>
+                                          KTP: {ocrExtractedNumber} ≠ Input: {regIdentityNumber}
+                                        </div>
+                                      )}
+                                      {field === 'Nama' && (
+                                        <div style={{ marginLeft: '12px', fontSize: '10px', opacity: 0.8 }}>
+                                          KTP: {ocrExtractedName} ≠ Input: {regName}
+                                        </div>
+                                      )}
+                                      {field === 'Alamat' && (
+                                        <div style={{ marginLeft: '12px', fontSize: '10px', opacity: 0.8 }}>
+                                          KTP: {ocrExtractedAddress} ≠ Input: {regAddress}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                  <div style={{ marginTop: '6px', fontWeight: 600, fontSize: '10px' }}>
+                                    Silakan perbaiki data atau upload KTP yang sesuai!
+                                  </div>
                                 </div>
                               </>
                             )}
                             {ocrStatus === 'error' && (
                               <>
-                                <strong>Foto tidak terdeteksi sebagai KTP</strong>
+                                <strong>❌ Foto Bukan KTP yang Valid</strong>
                                 <div style={{ marginTop: '2px', opacity: 0.8 }}>
                                   Pastikan foto KTP jelas, tidak blur, dan menampilkan seluruh bagian KTP
                                 </div>
@@ -727,8 +838,12 @@ function Login({ onLogin }) {
                   <button
                     type="submit"
                     className="btn-login"
-                    disabled={loading || (ktpTouched && !ktpValid)}
-                    style={{ marginTop: '20px' }}
+                    disabled={loading || (ktpTouched && !ktpValid) || ocrStatus === 'mismatch' || ocrStatus === 'error'}
+                    style={{ 
+                      marginTop: '20px',
+                      opacity: (ocrStatus === 'mismatch' || ocrStatus === 'error') ? 0.5 : 1,
+                      cursor: (ocrStatus === 'mismatch' || ocrStatus === 'error') ? 'not-allowed' : 'pointer'
+                    }}
                   >
                     {loading ? 'Mendaftar...' : (
                       <><UserPlus size={18} /> <span>Daftar sebagai Tamu</span></>
