@@ -44,9 +44,11 @@ return [
     | considered expired. This will override any values set in the token's
     | "expires_at" attribute, but first-party sessions are not affected.
     |
+    | Set to 120 minutes (2 hours) for security in shared computers (lab/warnet)
+    |
     */
 
-    'expiration' => null,
+    'expiration' => 120, // Token expires after 2 hours
 
     /*
     |--------------------------------------------------------------------------

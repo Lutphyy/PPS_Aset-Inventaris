@@ -28,7 +28,7 @@ import Gudang from './pages/Gudang'
 import PersetujuanAset from './pages/PersetujuanAset'
 import PelepasanPemusnahan from './pages/PelepasanPemusnahan'
 
-import { dashboardAPI, assetRequestsAPI } from './utils/api'
+import { dashboardAPI, assetRequestsAPI, authAPI } from './utils/api'
 
 function App() {
   const getDefaultPage = (role) => {
@@ -101,12 +101,21 @@ function App() {
     setActivePage(getDefaultPage(userData.role))
   }
 
-  const handleLogout = () => {
-    localStorage.removeItem('user')
-    localStorage.removeItem('token')
-    setUser(null)
-    setActivePage('dashboard')
-    setBadgeCounts({})
+  const handleLogout = async () => {
+    try {
+      // Call logout API (which will clear auth data)
+      await authAPI.logout()
+    } catch (error) {
+      console.error('Logout error:', error)
+    } finally {
+      // Update UI state
+      setUser(null)
+      setActivePage('dashboard')
+      setBadgeCounts({})
+      
+      // Reload to ensure clean state
+      window.location.reload()
+    }
   }
 
   // Navigation handler that can pass data between pages

@@ -175,6 +175,19 @@ class AuthController extends Controller
 
     public function logout(Request $request)
     {
+        // Log the logout activity before deleting the token
+        $user = $request->user();
+        
+        ActivityLog::create([
+            'user_id' => $user->id,
+            'action' => 'LOGOUT',
+            'entity' => 'User',
+            'entity_id' => $user->id,
+            'description' => "User {$user->name} melakukan logout",
+            'ip_address' => $request->ip(),
+        ]);
+
+        // Delete the current token
         $request->user()->currentAccessToken()->delete();
 
         return response()->json([

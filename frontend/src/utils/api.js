@@ -6,6 +6,13 @@ const getAuthToken = () => {
   return localStorage.getItem('token')
 }
 
+// Clear all authentication data
+const clearAuthData = () => {
+  localStorage.removeItem('token')
+  localStorage.removeItem('user')
+  sessionStorage.clear() // Also clear any session data
+}
+
 // Base fetch function with auth
 const apiFetch = async (endpoint, options = {}) => {
   const token = getAuthToken()
@@ -33,9 +40,15 @@ const apiFetch = async (endpoint, options = {}) => {
     const data = await response.json()
 
     if (!response.ok) {
+      // Handle 401 Unauthorized (token expired or invalid)
       if (response.status === 401) {
-        localStorage.removeItem('token')
-        localStorage.removeItem('user')
+        clearAuthData()
+        
+        // Show alert if token expired (not on login page)
+        if (!endpoint.includes('/auth/login')) {
+          alert('Sesi Anda telah berakhir (token expired setelah 2 jam). Silakan login kembali untuk keamanan.')
+        }
+        
         window.location.reload()
       }
 
@@ -86,8 +99,17 @@ export const authAPI = {
       body: formData
     }),
 
-  logout: () =>
-    apiFetch('/auth/logout', { method: 'POST' }),
+  logout: async () => {
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' })
+    } catch (error) {
+      // Ignore errors, we'll clear local data anyway
+      console.error('Logout error:', error)
+    } finally {
+      // Always clear all auth data on logout
+      clearAuthData()
+    }
+  },
 
   getProfile: () => apiFetch('/auth/profile'),
 
